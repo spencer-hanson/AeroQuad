@@ -27,211 +27,221 @@
 
 
 
-#if defined (AltitudeHoldBaro) || defined (AltitudeHoldRangeFinder)
-  boolean isPositionHoldEnabledByUser() {
-    #if defined (UseGPSNavigator)
-      if ((receiverCommand[AUX1] < 1750) || (receiverCommand[AUX2] < 1750)) {
-        return true;
-      }
-      return false;
-    #else
-      if (receiverCommand[AUX1] < 1750) {
-        return true;
-      }
-      return false;
-    #endif
+#if defined(AltitudeHoldBaro) || defined(AltitudeHoldRangeFinder)
+boolean isPositionHoldEnabledByUser() {
+#if defined(UseGPSNavigator)
+  if ((receiverCommand[AUX1] < 1750) || (receiverCommand[AUX2] < 1750)) {
+    return true;
   }
+  return false;
+#else
+  if (receiverCommand[AUX1] < 1750) {
+    return true;
+  }
+  return false;
+#endif
+}
 #endif
 
 #if defined AltitudeHoldBaro || defined AltitudeHoldRangeFinder
-  void processAltitudeHoldStateFromReceiverCommand() {
-    if (isPositionHoldEnabledByUser()) {
-      if (altitudeHoldState != ALTPANIC ) {  // check for special condition with manditory override of Altitude hold
-        if (!isAltitudeHoldInitialized) {
-          #if defined AltitudeHoldBaro
-            baroAltitudeToHoldTarget = getBaroAltitude();
-            PID[BARO_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
-            PID[BARO_ALTITUDE_HOLD_PID_IDX].lastError = baroAltitudeToHoldTarget;
-          #endif
-          #if defined AltitudeHoldRangeFinder
-            sonarAltitudeToHoldTarget = rangeFinderRange[ALTITUDE_RANGE_FINDER_INDEX];
-            PID[SONAR_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
-            PID[SONAR_ALTITUDE_HOLD_PID_IDX].lastError = sonarAltitudeToHoldTarget;
-          #endif
-          altitudeHoldThrottle = receiverCommand[THROTTLE];
-          isAltitudeHoldInitialized = true;
-        }
-        altitudeHoldState = ON;
+void processAltitudeHoldStateFromReceiverCommand() {
+  if (isPositionHoldEnabledByUser()) {
+    if (altitudeHoldState != ALTPANIC) {  // check for special condition with manditory override of Altitude hold
+      if (!isAltitudeHoldInitialized) {
+#if defined AltitudeHoldBaro
+        baroAltitudeToHoldTarget = getBaroAltitude();
+        PID[BARO_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
+        PID[BARO_ALTITUDE_HOLD_PID_IDX].lastError = baroAltitudeToHoldTarget;
+#endif
+#if defined AltitudeHoldRangeFinder
+        sonarAltitudeToHoldTarget = rangeFinderRange[ALTITUDE_RANGE_FINDER_INDEX];
+        PID[SONAR_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
+        PID[SONAR_ALTITUDE_HOLD_PID_IDX].lastError = sonarAltitudeToHoldTarget;
+#endif
+        altitudeHoldThrottle = receiverCommand[THROTTLE];
+        isAltitudeHoldInitialized = true;
       }
-    } 
-    else {
-      isAltitudeHoldInitialized = false;
+      altitudeHoldState = ON;
+    }
+  } else {
+    isAltitudeHoldInitialized = false;
+    altitudeHoldState = OFF;
+  }
+}
+#endif
+
+
+#if defined(AutoLanding)
+void processAutoLandingStateFromReceiverCommand() {
+  if (receiverCommand[AUX3] < 1750) {
+    if (altitudeHoldState != ALTPANIC) {  // check for special condition with manditory override of Altitude hold
+      if (isAutoLandingInitialized) {
+        autoLandingState = BARO_AUTO_DESCENT_STATE;
+#if defined AltitudeHoldBaro
+        baroAltitudeToHoldTarget = getBaroAltitude();
+        PID[BARO_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
+        PID[BARO_ALTITUDE_HOLD_PID_IDX].lastError = baroAltitudeToHoldTarget;
+#endif
+#if defined AltitudeHoldRangeFinder
+        sonarAltitudeToHoldTarget = rangeFinderRange[ALTITUDE_RANGE_FINDER_INDEX];
+        PID[SONAR_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
+        PID[SONAR_ALTITUDE_HOLD_PID_IDX].lastError = sonarAltitudeToHoldTarget;
+#endif
+        altitudeHoldThrottle = receiverCommand[THROTTLE];
+        isAutoLandingInitialized = true;
+      }
+      altitudeHoldState = ON;
+    }
+  } else {
+    autoLandingState = OFF;
+    autoLandingThrottleCorrection = 0;
+    isAutoLandingInitialized = false;
+#if defined(UseGPSNavigator)
+    if ((receiverCommand[AUX1] > 1750) && (receiverCommand[AUX2] > 1750)) {
       altitudeHoldState = OFF;
+      isAltitudeHoldInitialized = false;
     }
+#else
+    if (receiverCommand[AUX1] > 1750) {
+      altitudeHoldState = OFF;
+      isAltitudeHoldInitialized = false;
+    }
+#endif
   }
+}
 #endif
 
 
-#if defined (AutoLanding)
-  void processAutoLandingStateFromReceiverCommand() {
-    if (receiverCommand[AUX3] < 1750) {
-      if (altitudeHoldState != ALTPANIC ) {  // check for special condition with manditory override of Altitude hold
-        if (isAutoLandingInitialized) {
-          autoLandingState = BARO_AUTO_DESCENT_STATE;
-          #if defined AltitudeHoldBaro
-            baroAltitudeToHoldTarget = getBaroAltitude();
-            PID[BARO_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
-            PID[BARO_ALTITUDE_HOLD_PID_IDX].lastError = baroAltitudeToHoldTarget;
-          #endif
-          #if defined AltitudeHoldRangeFinder
-            sonarAltitudeToHoldTarget = rangeFinderRange[ALTITUDE_RANGE_FINDER_INDEX];
-            PID[SONAR_ALTITUDE_HOLD_PID_IDX].integratedError = 0;
-            PID[SONAR_ALTITUDE_HOLD_PID_IDX].lastError = sonarAltitudeToHoldTarget;
-          #endif
-          altitudeHoldThrottle = receiverCommand[THROTTLE];
-          isAutoLandingInitialized = true;
-        }
-        altitudeHoldState = ON;
-      }
-    }
-    else {
-      autoLandingState = OFF;
-      autoLandingThrottleCorrection = 0;
-      isAutoLandingInitialized = false;
-      #if defined (UseGPSNavigator)
-        if ((receiverCommand[AUX1] > 1750) && (receiverCommand[AUX2] > 1750)) {
-          altitudeHoldState = OFF;
-          isAltitudeHoldInitialized = false;
-        }
-      #else
-        if (receiverCommand[AUX1] > 1750) {
-          altitudeHoldState = OFF;
-          isAltitudeHoldInitialized = false;
-        }
-      #endif
-    }
+#if defined(UseGPSNavigator)
+void processGpsNavigationStateFromReceiverCommand() {
+  // Init home command
+  if (motorArmed == OFF && receiverCommand[THROTTLE] < MINCHECK && receiverCommand[ZAXIS] < MINCHECK && receiverCommand[YAXIS] > MAXCHECK && receiverCommand[XAXIS] > MAXCHECK && haveAGpsLock()) {
+
+    homePosition.latitude = currentPosition.latitude;
+    homePosition.longitude = currentPosition.longitude;
+    homePosition.altitude = DEFAULT_HOME_ALTITUDE;
   }
-#endif
 
 
-#if defined (UseGPSNavigator)
-  void processGpsNavigationStateFromReceiverCommand() {
-    // Init home command
-    if (motorArmed == OFF && 
-        receiverCommand[THROTTLE] < MINCHECK && receiverCommand[ZAXIS] < MINCHECK &&
-        receiverCommand[YAXIS] > MAXCHECK && receiverCommand[XAXIS] > MAXCHECK &&
-        haveAGpsLock()) {
-  
-      homePosition.latitude = currentPosition.latitude;
-      homePosition.longitude = currentPosition.longitude;
-      homePosition.altitude = DEFAULT_HOME_ALTITUDE;
-    }
-
-
-    if (receiverCommand[AUX2] < 1750) {  // Enter in execute mission state, if none, go back home, override the position hold
-      if (!isGpsNavigationInitialized) {
-        gpsRollAxisCorrection = 0;
-        gpsPitchAxisCorrection = 0;
-        gpsYawAxisCorrection = 0;
-        isGpsNavigationInitialized = true;
-      }
-  
-      positionHoldState = OFF;         // disable the position hold while navigating
-      isPositionHoldInitialized = false;
-  
-      navigationState = ON;
-    }
-    else if (receiverCommand[AUX1] < 1250) {  // Enter in position hold state
-      if (!isPositionHoldInitialized) {
-        gpsRollAxisCorrection = 0;
-        gpsPitchAxisCorrection = 0;
-        gpsYawAxisCorrection = 0;
-  
-        positionHoldPointToReach.latitude = currentPosition.latitude;
-        positionHoldPointToReach.longitude = currentPosition.longitude;
-        positionHoldPointToReach.altitude = getBaroAltitude();
-        isPositionHoldInitialized = true;
-      }
-  
-      isGpsNavigationInitialized = false;  // disable navigation
-      navigationState = OFF;
-  
-      positionHoldState = ON;
-    }
-    else {
-      // Navigation and position hold are disabled
-      positionHoldState = OFF;
-      isPositionHoldInitialized = false;
-  
-      navigationState = OFF;
-      isGpsNavigationInitialized = false;
-  
+  if (receiverCommand[AUX2] < 1750) {  // Enter in execute mission state, if none, go back home, override the position hold
+    if (!isGpsNavigationInitialized) {
       gpsRollAxisCorrection = 0;
       gpsPitchAxisCorrection = 0;
       gpsYawAxisCorrection = 0;
+      isGpsNavigationInitialized = true;
     }
+
+    positionHoldState = OFF;  // disable the position hold while navigating
+    isPositionHoldInitialized = false;
+
+    navigationState = ON;
+  } else if (receiverCommand[AUX1] < 1250) {  // Enter in position hold state
+    if (!isPositionHoldInitialized) {
+      gpsRollAxisCorrection = 0;
+      gpsPitchAxisCorrection = 0;
+      gpsYawAxisCorrection = 0;
+
+      positionHoldPointToReach.latitude = currentPosition.latitude;
+      positionHoldPointToReach.longitude = currentPosition.longitude;
+      positionHoldPointToReach.altitude = getBaroAltitude();
+      isPositionHoldInitialized = true;
+    }
+
+    isGpsNavigationInitialized = false;  // disable navigation
+    navigationState = OFF;
+
+    positionHoldState = ON;
+  } else {
+    // Navigation and position hold are disabled
+    positionHoldState = OFF;
+    isPositionHoldInitialized = false;
+
+    navigationState = OFF;
+    isGpsNavigationInitialized = false;
+
+    gpsRollAxisCorrection = 0;
+    gpsPitchAxisCorrection = 0;
+    gpsYawAxisCorrection = 0;
   }
+}
 #endif
 
 
+bool isFailsafeTriggered() {
+  static unsigned long failsafeStartTime = 0;
+  // Count whenever armed AND throttle is below 1130us (covers 1000us idle and 1090us failsafe)
+  if (motorArmed == ON && receiverCommand[THROTTLE] < 1130) {
+    if (failsafeStartTime == 0) {
+      failsafeStartTime = millis();
+    } else if (millis() - failsafeStartTime >= 10000) {  // 10 seconds
+      failsafeStartTime = 0;
+      return true;
+    }
+  } else {
+    failsafeStartTime = 0;
+  }
+  return false;
+}
 
 
-void processZeroThrottleFunctionFromReceiverCommand() {
-  // Disarm motors (left stick lower left corner)
-  if (receiverCommand[ZAXIS] < MINCHECK && motorArmed == ON) {
+void checkDisarmQuad() {
+  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1300) && motorArmed == ON) {
     commandAllMotors(MINCOMMAND);
     motorArmed = OFF;
     inFlight = false;
 
-    #ifdef OSD
-      notifyOSD(OSD_CENTER|OSD_WARN, "MOTORS UNARMED");
-    #endif
+#ifdef OSD
+    notifyOSD(OSD_CENTER | OSD_WARN, "MOTORS UNARMED");
+#endif
 
-    #if defined BattMonitorAutoDescent
-      batteryMonitorAlarmCounter = 0;
-      batteryMonitorStartThrottle = 0;
-      batteyMonitorThrottleCorrection = 0.0;
-    #endif
-  }    
+#if defined BattMonitorAutoDescent
+    batteryMonitorAlarmCounter = 0;
+    batteryMonitorStartThrottle = 0;
+    batteyMonitorThrottleCorrection = 0.0;
+#endif
+  }
+}
 
-  // Zero Gyro and Accel sensors (left stick lower left, right stick lower right corner)
-  if ((receiverCommand[ZAXIS] < MINCHECK) && (receiverCommand[XAXIS] > MAXCHECK) && (receiverCommand[YAXIS] < MINCHECK)) {
-    calibrateGyro();
-    computeAccelBias();
-    storeSensorsZeroToEEPROM();
-    calibrateKinematics();
-    zeroIntegralError();
-    pulseMotors(3);
-  }   
 
-  // Arm motors (left stick lower right corner)
-  if (receiverCommand[ZAXIS] > MAXCHECK && motorArmed == OFF && safetyCheck == ON) {
+void processZeroThrottleFunctionFromReceiverCommand() {
+  // Disarm motors (channel 5 < 1300)
+  checkDisarmQuad();
+  // Disable accelerometer/gyro calibration, use configurator instead
+  // // Zero Gyro and Accel sensors (left stick lower left, right stick lower right corner)
+  // if ((receiverCommand[ZAXIS] < MINCHECK) && (receiverCommand[XAXIS] > MAXCHECK) && (receiverCommand[YAXIS] < MINCHECK)) {
+  //   calibrateGyro();
+  //   computeAccelBias();
+  //   storeSensorsZeroToEEPROM();
+  //   calibrateKinematics();
+  //   zeroIntegralError();
+  //   pulseMotors(3);
+  // }
 
-    #ifdef OSD_SYSTEM_MENU
-      if (menuOwnsSticks) {
-        return;
-      }
-    #endif
+  // Arm motors (channel 5 > 1700)
+  if (receiverCommand[MODE] > 1700 && receiverCommand[THROTTLE] < MINCHECK && motorArmed == OFF && safetyCheck == ON) {
+
+#ifdef OSD_SYSTEM_MENU
+    if (menuOwnsSticks) {
+      return;
+    }
+#endif
 
     for (byte motor = 0; motor < LASTMOTOR; motor++) {
       motorCommand[motor] = MINTHROTTLE;
     }
     motorArmed = ON;
 
-    #ifdef OSD
-      notifyOSD(OSD_CENTER|OSD_WARN, "!MOTORS ARMED!");
-    #endif  
+#ifdef OSD
+    notifyOSD(OSD_CENTER | OSD_WARN, "!MOTORS ARMED!");
+#endif
 
     zeroIntegralError();
-
   }
   // Prevents accidental arming of motor output if no transmitter command received
   if (receiverCommand[ZAXIS] > MINCHECK) {
-    safetyCheck = ON; 
+    safetyCheck = ON;
   }
 }
-
-
 
 
 /**
@@ -241,9 +251,10 @@ void processZeroThrottleFunctionFromReceiverCommand() {
  * and process command from the users
  */
 void readPilotCommands() {
+  readReceiver();
 
-  readReceiver(); 
-  
+  checkDisarmQuad();
+
   if (receiverCommand[THROTTLE] < MINCHECK) {
     processZeroThrottleFunctionFromReceiverCommand();
   }
@@ -254,32 +265,30 @@ void readPilotCommands() {
     }
   }
 
-    // Check Mode switch for Acro or Stable
-    if (receiverCommand[MODE] > 1500) {
-        flightMode = ATTITUDE_FLIGHT_MODE;
-    }
-    else {
-        flightMode = RATE_FLIGHT_MODE;
-    }
-    
-    if (previousFlightMode != flightMode) {
-      zeroIntegralError();
-      previousFlightMode = flightMode;
-    }
+  // Check Mode switch for Acro or Stable
+  if (receiverCommand[AUX1] > 1500) {
+    flightMode = ATTITUDE_FLIGHT_MODE;
+  } else {
+    flightMode = RATE_FLIGHT_MODE;
+  }
+
+  if (previousFlightMode != flightMode) {
+    zeroIntegralError();
+    previousFlightMode = flightMode;
+  }
 
 
-  #if defined AltitudeHoldBaro || defined AltitudeHoldRangeFinder
-    processAltitudeHoldStateFromReceiverCommand();
-  #endif
-  
-  #if defined (AutoLanding)
-    processAutoLandingStateFromReceiverCommand();
-  #endif
+#if defined AltitudeHoldBaro || defined AltitudeHoldRangeFinder
+  processAltitudeHoldStateFromReceiverCommand();
+#endif
 
-  #if defined (UseGPSNavigator)
-    processGpsNavigationStateFromReceiverCommand();
-  #endif
+#if defined(AutoLanding)
+  processAutoLandingStateFromReceiverCommand();
+#endif
+
+#if defined(UseGPSNavigator)
+  processGpsNavigationStateFromReceiverCommand();
+#endif
 }
 
-#endif // _AQ_FLIGHT_COMMAND_READER_
-
+#endif  // _AQ_FLIGHT_COMMAND_READER_
