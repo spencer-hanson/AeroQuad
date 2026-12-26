@@ -174,6 +174,7 @@ bool isFailsafeTriggered() {
     if (failsafeStartTime == 0) {
       failsafeStartTime = millis();
     } else if (millis() - failsafeStartTime >= 10000) {  // 10 seconds
+      failsafeTriggered = true;
       failsafeStartTime = 0;
       return true;
     }
@@ -183,9 +184,75 @@ bool isFailsafeTriggered() {
   return false;
 }
 
+void checkForGyroscopeCalibration() {
+  // Check for 5 pulses of the "AUX1" channel to indicate we want to calibrate accel/gyro
+  // If there are not enough pulses within 10s then we reset
+  static unsigned long calibrationStartTimer = 0;
+  static unsigned int pulseCount = 0;
+  static bool onHighPulse = false;
+  static bool wasHigh = false;
+  static bool wasLow = false;
+
+  if (motorArmed == OFF && receiverCommand[THROTTLE] < 1130) {
+    // Pulse counters
+    if (receiverCommand[AUX1] > 1700) {
+      wasHigh = true;
+      if(onHighPulse && calibrationStartTimer != 0) {
+        pulseCount++;
+        onHighPulse = false;
+      }
+    } else if (receiverCommand[AUX1] < 1300) {
+      wasLow = true;
+      if (!onHighPulse && calibrationStartTimer != 0) {
+        pulseCount++;
+        onHighPulse = true;
+      }
+    }
+
+    if (calibrationStartTimer == 0 && wasLow && wasHigh) {
+      calibrationStartTimer = millis();
+      wasLow = false;
+      wasHigh = false;
+    }
+
+    // Timeout check Need to receive pulses within 10s
+    if(calibrationStartTimer != 0) {
+      if (millis() - calibrationStartTimer >= 10000) {
+        pulseCount = 0;
+        onHighPulse = false;
+        calibrationStartTimer = 0;
+        wasLow = false;
+        wasHigh = false;
+      } else { // Under 10s
+        if (pulseCount > 5) {
+          calibrateGyro();
+          computeAccelBias();
+          storeSensorsZeroToEEPROM();
+          calibrateKinematics();
+          zeroIntegralError();
+          pulseMotors(3);
+
+          pulseCount = 0;
+          onHighPulse = false;
+          calibrationStartTimer = 0;
+          wasLow = false;
+          wasHigh = false;
+        }
+      }
+    }
+    
+  } else {
+    calibrationStartTimer = 0;
+    pulseCount = 0;
+    onHighPulse = false;
+    wasLow = false;
+    wasHigh = false;
+  }
+}
+
 
 void checkDisarmQuad() {
-  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1300) && motorArmed == ON) {
+  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1300) && (motorArmed == ON || inFlight)) {
     commandAllMotors(MINCOMMAND);
     motorArmed = OFF;
     inFlight = false;
@@ -206,16 +273,8 @@ void checkDisarmQuad() {
 void processZeroThrottleFunctionFromReceiverCommand() {
   // Disarm motors (channel 5 < 1300)
   checkDisarmQuad();
-  // Disable accelerometer/gyro calibration, use configurator instead
-  // // Zero Gyro and Accel sensors (left stick lower left, right stick lower right corner)
-  // if ((receiverCommand[ZAXIS] < MINCHECK) && (receiverCommand[XAXIS] > MAXCHECK) && (receiverCommand[YAXIS] < MINCHECK)) {
-  //   calibrateGyro();
-  //   computeAccelBias();
-  //   storeSensorsZeroToEEPROM();
-  //   calibrateKinematics();
-  //   zeroIntegralError();
-  //   pulseMotors(3);
-  // }
+  // Calibrate, 5 up and down pulses on channel 6 "AUX1"
+  checkForGyroscopeCalibration();
 
   // Arm motors (channel 5 > 1700)
   if (receiverCommand[MODE] > 1700 && receiverCommand[THROTTLE] < MINCHECK && motorArmed == OFF && safetyCheck == ON) {
@@ -226,17 +285,23 @@ void processZeroThrottleFunctionFromReceiverCommand() {
     }
 #endif
 
+  if (failsafeTriggered) {
+    pulseMotors(6);
+  } else {
     for (byte motor = 0; motor < LASTMOTOR; motor++) {
-      motorCommand[motor] = MINTHROTTLE;
+        motorCommand[motor] = MINTHROTTLE;
     }
     motorArmed = ON;
+  }
 
+    
 #ifdef OSD
     notifyOSD(OSD_CENTER | OSD_WARN, "!MOTORS ARMED!");
 #endif
 
     zeroIntegralError();
   }
+
   // Prevents accidental arming of motor output if no transmitter command received
   if (receiverCommand[ZAXIS] > MINCHECK) {
     safetyCheck = ON;
