@@ -26,7 +26,6 @@
 
 
 
-
 #if defined(AltitudeHoldBaro) || defined(AltitudeHoldRangeFinder)
 boolean isPositionHoldEnabledByUser() {
 #if defined(UseGPSNavigator)
@@ -167,6 +166,31 @@ void processGpsNavigationStateFromReceiverCommand() {
 #endif
 
 
+byte beepsRemaining = 0;
+unsigned long lastBeepStepTime = 0;
+
+void beepMotors(byte count) {
+  // Only start a new sequence if idle and 2s have passed since the last beep
+  if (beepsRemaining == 0 && (millis() - lastBeepStepTime >= 2000)) {
+    beepsRemaining = count;
+  }
+}
+
+void checkForMotorBeeps() {
+  if (motorArmed == ON) { // Do not beep if armed
+    beepsRemaining = 0;
+    return;
+  }
+
+  // Wait 250ms between chirps
+  if (beepsRemaining > 0 && (millis() - lastBeepStepTime >= 250)) {
+    pulseMotors(1); // Pulses 1080us -> delay(50) -> immediately returns to MINCOMMAND
+    beepsRemaining--;
+    lastBeepStepTime = millis(); // Starts the cooldown automatically after the last beep
+  }
+}
+
+// If we leave the throttle too low for too long while armed, enter failsafe mode
 bool isFailsafeTriggered() {
   static unsigned long failsafeStartTime = 0;
   // Count whenever armed AND throttle is below 1130us (covers 1000us idle and 1090us failsafe)
@@ -184,9 +208,9 @@ bool isFailsafeTriggered() {
   return false;
 }
 
+// Check for 5 pulses of the "AUX1" channel to indicate we want to calibrate accel/gyro
+// If there are not enough pulses within 10s then we reset
 void checkForGyroscopeCalibration() {
-  // Check for 5 pulses of the "AUX1" channel to indicate we want to calibrate accel/gyro
-  // If there are not enough pulses within 10s then we reset
   static unsigned long calibrationStartTimer = 0;
   static unsigned int pulseCount = 0;
   static bool onHighPulse = false;
@@ -209,15 +233,17 @@ void checkForGyroscopeCalibration() {
       }
     }
 
+    // Start checking if we should calibrate because there was a recent flip
     if (calibrationStartTimer == 0 && wasLow && wasHigh) {
       calibrationStartTimer = millis();
       wasLow = false;
       wasHigh = false;
     }
 
-    // Timeout check Need to receive pulses within 10s
+    // Timeout check need to receive pulses within 10s
     if(calibrationStartTimer != 0) {
       if (millis() - calibrationStartTimer >= 10000) {
+        // 10s passed, reset calibration check
         pulseCount = 0;
         onHighPulse = false;
         calibrationStartTimer = 0;
@@ -232,6 +258,7 @@ void checkForGyroscopeCalibration() {
           zeroIntegralError();
           pulseMotors(3);
 
+          // Reset calibration check
           pulseCount = 0;
           onHighPulse = false;
           calibrationStartTimer = 0;
@@ -241,7 +268,7 @@ void checkForGyroscopeCalibration() {
       }
     }
     
-  } else {
+  } else { // Motor is either armed or the throttle is too high, don't check for calibration commands
     calibrationStartTimer = 0;
     pulseCount = 0;
     onHighPulse = false;
@@ -252,59 +279,46 @@ void checkForGyroscopeCalibration() {
 
 
 void checkDisarmQuad() {
-  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1300) && (motorArmed == ON || inFlight)) {
+  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1700) && (motorArmed == ON || inFlight)) {
     commandAllMotors(MINCOMMAND);
     motorArmed = OFF;
+    safetyCheck = OFF;
     inFlight = false;
-
-#ifdef OSD
-    notifyOSD(OSD_CENTER | OSD_WARN, "MOTORS UNARMED");
-#endif
-
-#if defined BattMonitorAutoDescent
-    batteryMonitorAlarmCounter = 0;
-    batteryMonitorStartThrottle = 0;
-    batteyMonitorThrottleCorrection = 0.0;
-#endif
   }
 }
 
-
+/**
+ * This function is only run if the throttle is zero'd (probably still good to check anyways though)
+ * Arms motors, checks gyros, and ensures transmitter channels are in a good range
+ * Will beep 6 times if failsafe has been triggered and arming was attempted
+ */
 void processZeroThrottleFunctionFromReceiverCommand() {
-  // Disarm motors (channel 5 < 1300)
-  checkDisarmQuad();
-  // Calibrate, 5 up and down pulses on channel 6 "AUX1"
+  // Calibrate gyro if there are a certain number up and down pulses on channel 6 "AUX1"
   checkForGyroscopeCalibration();
 
   // Arm motors (channel 5 > 1700)
   if (receiverCommand[MODE] > 1700 && receiverCommand[THROTTLE] < MINCHECK && motorArmed == OFF && safetyCheck == ON) {
-
-#ifdef OSD_SYSTEM_MENU
-    if (menuOwnsSticks) {
-      return;
+    if (failsafeTriggered) { // do not re-arm if the failsafe has been triggered
+      beepMotors(6);
+    } else {
+      // Actually turn on the motors
+      for (byte motor = 0; motor < LASTMOTOR; motor++) {
+          motorCommand[motor] = MINTHROTTLE;
+      }
+      motorArmed = ON;
     }
-#endif
-
-  if (failsafeTriggered) {
-    pulseMotors(6);
-  } else {
-    for (byte motor = 0; motor < LASTMOTOR; motor++) {
-        motorCommand[motor] = MINTHROTTLE;
-    }
-    motorArmed = ON;
-  }
-
-    
-#ifdef OSD
-    notifyOSD(OSD_CENTER | OSD_WARN, "!MOTORS ARMED!");
-#endif
-
     zeroIntegralError();
   }
 
-  // Prevents accidental arming of motor output if no transmitter command received
-  if (receiverCommand[ZAXIS] > MINCHECK) {
+  // Prevents accidental arming of motor output if transmitter channels are not within range + throttle
+   if (receiverCommand[XAXIS] > MINCHECK && receiverCommand[XAXIS] < MAXCHECK &&
+      receiverCommand[YAXIS] > MINCHECK && receiverCommand[YAXIS] < MAXCHECK &&
+      receiverCommand[ZAXIS] > MINCHECK && receiverCommand[ZAXIS] < MAXCHECK &&
+      receiverCommand[THROTTLE] > 900 && receiverCommand[THROTTLE] < MINCHECK && 
+      safetyCheck == OFF) { // extra check just in case a channel goes out of range we don't want to beep mid air
     safetyCheck = ON;
+  } else if (safetyCheck == OFF) {
+    beepMotors(3); // safety check not passed
   }
 }
 
@@ -317,13 +331,14 @@ void processZeroThrottleFunctionFromReceiverCommand() {
  */
 void readPilotCommands() {
   readReceiver();
+  checkForMotorBeeps(); // util func to let beeps be non-blocking
+  checkDisarmQuad(); // failsafe checker, disarm motors if channel 5 < 1300 or throttle is minimum + armed for 10s
 
-  checkDisarmQuad();
-
-  if (receiverCommand[THROTTLE] < MINCHECK) {
+  if (receiverCommand[THROTTLE] < MINCHECK) { // throttle is low enough, do stuff
     processZeroThrottleFunctionFromReceiverCommand();
   }
 
+  // Motors Armed, start flying
   if (!inFlight) {
     if (motorArmed == ON && receiverCommand[THROTTLE] > minArmedThrottle) {
       inFlight = true;
@@ -337,23 +352,11 @@ void readPilotCommands() {
     flightMode = RATE_FLIGHT_MODE;
   }
 
+  // Reset balancing code when changing flight modes
   if (previousFlightMode != flightMode) {
     zeroIntegralError();
     previousFlightMode = flightMode;
   }
-
-
-#if defined AltitudeHoldBaro || defined AltitudeHoldRangeFinder
-  processAltitudeHoldStateFromReceiverCommand();
-#endif
-
-#if defined(AutoLanding)
-  processAutoLandingStateFromReceiverCommand();
-#endif
-
-#if defined(UseGPSNavigator)
-  processGpsNavigationStateFromReceiverCommand();
-#endif
 }
 
 #endif  // _AQ_FLIGHT_COMMAND_READER_
