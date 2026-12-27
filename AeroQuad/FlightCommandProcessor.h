@@ -24,8 +24,10 @@
 #ifndef _AQ_FLIGHT_COMMAND_READER_
 #define _AQ_FLIGHT_COMMAND_READER_
 
-
-
+bool blockArming = true;
+// if there is an error, this becomes false and requires ch5 to go < 1700 to become true again
+// cannot arm without this being true
+bool armingIsFresh = false; 
 #if defined(AltitudeHoldBaro) || defined(AltitudeHoldRangeFinder)
 boolean isPositionHoldEnabledByUser() {
 #if defined(UseGPSNavigator)
@@ -169,6 +171,10 @@ void processGpsNavigationStateFromReceiverCommand() {
 byte beepsRemaining = 0;
 unsigned long lastBeepStepTime = 0;
 
+bool throttleCheck() {
+  return receiverCommand[THROTTLE] < MINCHECK;
+}
+
 void beepMotors(byte count) {
   // Only start a new sequence if idle and 2s have passed since the last beep
   if (beepsRemaining == 0 && (millis() - lastBeepStepTime >= 2000)) {
@@ -188,6 +194,14 @@ void checkForMotorBeeps() {
     beepsRemaining--;
     lastBeepStepTime = millis(); // Starts the cooldown automatically after the last beep
   }
+}
+
+// check if the channels are in the accepted range (1000-2000 ish)
+bool channelsInRange() {
+  return receiverCommand[XAXIS] > MINCHECK && receiverCommand[XAXIS] < MAXCHECK &&
+    receiverCommand[YAXIS] > MINCHECK && receiverCommand[YAXIS] < MAXCHECK &&
+    receiverCommand[ZAXIS] > MINCHECK && receiverCommand[ZAXIS] < MAXCHECK &&
+    receiverCommand[THROTTLE] > 900 && receiverCommand[THROTTLE] < MAXCHECK;
 }
 
 // If we leave the throttle too low for too long while armed, enter failsafe mode
@@ -217,7 +231,7 @@ void checkForGyroscopeCalibration() {
   static bool wasHigh = false;
   static bool wasLow = false;
 
-  if (motorArmed == OFF && receiverCommand[THROTTLE] < 1130) {
+  if (motorArmed == OFF && throttleCheck()) {
     // Pulse counters
     if (receiverCommand[AUX1] > 1700) {
       wasHigh = true;
@@ -277,48 +291,123 @@ void checkForGyroscopeCalibration() {
   }
 }
 
-
-void checkDisarmQuad() {
-  if ((isFailsafeTriggered() || receiverCommand[MODE] < 1700) && (motorArmed == ON || inFlight)) {
-    commandAllMotors(MINCOMMAND);
+void disarm() {
     motorArmed = OFF;
     safetyCheck = OFF;
     inFlight = false;
+    armingIsFresh = false;
+    blockArming = true;
+}
+
+void arm() {
+  // Actually turn on the motors
+  for (byte motor = 0; motor < LASTMOTOR; motor++) {
+    motorCommand[motor] = MINTHROTTLE;
+  }
+  motorArmed = ON;
+  zeroIntegralError();
+}
+
+void checkDisarmQuad() {
+  // if channel 5 drops below 1700 and we're armed or in flight, disarm
+  if (isFailsafeTriggered() || (receiverCommand[MODE] < 1700 && (motorArmed == ON || inFlight))) {
+    commandAllMotors(MINCOMMAND);
+    disarm();
   }
 }
 
-/**
- * This function is only run if the throttle is zero'd (probably still good to check anyways though)
- * Arms motors, checks gyros, and ensures transmitter channels are in a good range
- * Will beep 6 times if failsafe has been triggered and arming was attempted
- */
-void processZeroThrottleFunctionFromReceiverCommand() {
-  // Calibrate gyro if there are a certain number up and down pulses on channel 6 "AUX1"
-  checkForGyroscopeCalibration();
+bool armingChannelHigh() {
+  return receiverCommand[MODE] > 1700;
+}
 
-  // Arm motors (channel 5 > 1700)
-  if (receiverCommand[MODE] > 1700 && receiverCommand[THROTTLE] < MINCHECK && motorArmed == OFF && safetyCheck == ON) {
-    if (failsafeTriggered) { // do not re-arm if the failsafe has been triggered
-      beepMotors(6);
-    } else {
-      // Actually turn on the motors
-      for (byte motor = 0; motor < LASTMOTOR; motor++) {
-          motorCommand[motor] = MINTHROTTLE;
-      }
-      motorArmed = ON;
+bool canArmMotorsNoThrottleCheck() {
+  return armingChannelHigh() && motorArmed == OFF && safetyCheck == ON && !inFlight
+  && !failsafeTriggered && armingIsFresh && !blockArming;
+}
+
+
+bool processArmingBlockers() {
+  // true - can continue, false - fatal, quit loop
+  if (motorArmed == OFF) {
+    // Prevents accidental arming of motor output if transmitter channels are not within range + throttle not maxed
+    if (!channelsInRange()) {
+        disarm();
+        beepMotors(2); // safety check not passed
+        return false; // there is an issue with channels, cannot continue
     }
-    zeroIntegralError();
-  }
 
-  // Prevents accidental arming of motor output if transmitter channels are not within range + throttle
-   if (receiverCommand[XAXIS] > MINCHECK && receiverCommand[XAXIS] < MAXCHECK &&
-      receiverCommand[YAXIS] > MINCHECK && receiverCommand[YAXIS] < MAXCHECK &&
-      receiverCommand[ZAXIS] > MINCHECK && receiverCommand[ZAXIS] < MAXCHECK &&
-      receiverCommand[THROTTLE] > 900 && receiverCommand[THROTTLE] < MINCHECK && 
-      safetyCheck == OFF) { // extra check just in case a channel goes out of range we don't want to beep mid air
-    safetyCheck = ON;
-  } else if (safetyCheck == OFF) {
-    beepMotors(3); // safety check not passed
+    // Throttle must be low
+    if (!throttleCheck()) {
+      blockArming = true;
+      armingIsFresh = false;
+    }
+
+    // we want to arm but there was a recoverable error 
+    if (armingChannelHigh() && !armingIsFresh) {
+      beepMotors(1); // need to disarm and re-arm
+      return true;
+    }
+
+    blockArming = false;
+  }
+  // if we're in flight or the motors are on, don't check
+  return true;
+}
+
+
+// Function to handle dropping of channels
+unsigned long axisDisconnectTimer[3] = {0, 0, 0};
+
+void sanitizeAxisChannel(byte ch) {
+  if (receiverCommand[ch] < 900 || receiverCommand[ch] > 2100) {  // dont panic yet
+    if (axisDisconnectTimer[ch] == 0) {
+      axisDisconnectTimer[ch] = millis();
+    }
+
+    if (millis() - axisDisconnectTimer[ch] >= 50) { // ok panic after 50ms of no reconnect and level out
+      receiverCommand[ch] = 1500;
+    } else {
+      receiverCommand[ch] = constrain(receiverCommand[ch], 1000, 2000); // Clamp brief <50ms blips
+    }
+  } else {
+    axisDisconnectTimer[ch] = 0;
+    receiverCommand[ch] = constrain(receiverCommand[ch], 1000, 2000);
+  }
+}
+
+unsigned long thrDisconnectTimer = 0;
+int lastValidThrottle = 1000;
+int failsafeThrottleTarget = 1000;
+bool throttleFailsafeActive = false;
+// if our channels disconnect or drop we want to smooth that out
+// by either ramping down throttle, or leveling out pitch/yaw/roll and hoping it reconnects
+void sanitizeAndFailsafeChannels() {
+  // 1. Process Roll, Pitch, and Yaw independently
+  sanitizeAxisChannel(XAXIS);
+  sanitizeAxisChannel(YAXIS);
+  sanitizeAxisChannel(ZAXIS);
+
+  // 2. Process Throttle: Hold last good value for 100ms, then ramp down to 1090us
+  if (receiverCommand[THROTTLE] < 900 || receiverCommand[THROTTLE] > 2100) {
+    if (thrDisconnectTimer == 0) {
+      thrDisconnectTimer = millis();
+      failsafeThrottleTarget = lastValidThrottle;
+    }
+
+    if (millis() - thrDisconnectTimer >= 100) { // after 100ms of no valid throttle we start the failsafe
+      throttleFailsafeActive = true;
+      if (failsafeThrottleTarget > 1090) {
+        failsafeThrottleTarget -= 2; // ~100us/sec descent rate at 50Hz
+      }
+      receiverCommand[THROTTLE] = failsafeThrottleTarget;
+    } else {
+      receiverCommand[THROTTLE] = lastValidThrottle; // the first 100ms we keep the throttle the same for blips
+    }
+  } else { // throttle is fine
+    thrDisconnectTimer = 0;
+    throttleFailsafeActive = false;
+    receiverCommand[THROTTLE] = constrain(receiverCommand[THROTTLE], 1000, 2000);
+    lastValidThrottle = receiverCommand[THROTTLE];
   }
 }
 
@@ -331,11 +420,31 @@ void processZeroThrottleFunctionFromReceiverCommand() {
  */
 void readPilotCommands() {
   readReceiver();
-  checkForMotorBeeps(); // util func to let beeps be non-blocking
-  checkDisarmQuad(); // failsafe checker, disarm motors if channel 5 < 1300 or throttle is minimum + armed for 10s
+  // Disarm should ALWAYS be the second thing run behind the readReceiver()
+  checkDisarmQuad(); // Check to see if we should turn off the quad
+  // do not re-arm if the failsafe has been triggered
+  if (failsafeTriggered) { 
+      disarm();
+      beepMotors(6);
+      checkForMotorBeeps();
+      return;
+  }
+  // failsafe checks end
+  checkForMotorBeeps(); // util func to let beeps be less/non-blocking
 
-  if (receiverCommand[THROTTLE] < MINCHECK) { // throttle is low enough, do stuff
-    processZeroThrottleFunctionFromReceiverCommand();
+  // Pre pre-arming checks (lol)
+  if(!processArmingBlockers()) { return; }
+
+  // Calibrate gyro if there are a certain number up and down pulses on channel 6 "AUX1"
+  // and motors not armed
+  checkForGyroscopeCalibration();
+  // clamp and center yaw/pitch/roll, ramps throttle down if the channel disconnects
+  sanitizeAndFailsafeChannels();
+
+  if (!blockArming) { // Should we arm
+      safetyCheck = ON; // built-in safety check is just a throttle check lol
+      // Arm motors (channel 5 > 1700)
+      if (canArmMotorsNoThrottleCheck()) { arm(); }
   }
 
   // Motors Armed, start flying
@@ -345,8 +454,19 @@ void readPilotCommands() {
     }
   }
 
-  // Check Mode switch for Acro or Stable
-  if (receiverCommand[AUX1] > 1500) {
+  // Refresh arming switch
+  if (receiverCommand[MODE] < 1300) {
+    armingIsFresh = true;
+  }
+
+   // Check if any primary channel is currently in a disconnect/failsafe state
+  bool anyChannelDisconnected = (axisDisconnectTimer[XAXIS] != 0) ||
+                                (axisDisconnectTimer[YAXIS] != 0) ||
+                                (axisDisconnectTimer[ZAXIS] != 0) ||
+                                throttleFailsafeActive;
+
+  // Force level mode during any channel disconnect; otherwise follow AUX1 switch
+  if (anyChannelDisconnected || receiverCommand[AUX1] > 1500) {
     flightMode = ATTITUDE_FLIGHT_MODE;
   } else {
     flightMode = RATE_FLIGHT_MODE;
@@ -357,6 +477,7 @@ void readPilotCommands() {
     zeroIntegralError();
     previousFlightMode = flightMode;
   }
+
 }
 
 #endif  // _AQ_FLIGHT_COMMAND_READER_
